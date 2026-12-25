@@ -6,8 +6,11 @@ on:
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  # A rerun waits for a newer run of the pull request instead of cancelling it.
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
 permissions: {}
+env:
+  CARGO_TERM_COLOR: always
 jobs:
   check:
     if: ${{ always() && github.event_name == 'pull_request' }}
@@ -23,28 +26,29 @@ jobs:
           jobs: ${{ toJSON(needs) }}
   build:
     runs-on: ubuntu-26.04
+    env:
+      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
+      - run: rustup toolchain install stable --profile minimal --target wasm32-wasip2 --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          toolchain: stable
-          target: wasm32-wasip2
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release --target wasm32-wasip2 --locked
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo +stable build --release --target wasm32-wasip2 --locked
   clippy:
     runs-on: ubuntu-26.04
+    env:
+      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
+      - run: rustup toolchain install beta --profile minimal --component clippy --target wasm32-wasip2 --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          toolchain: beta
-          target: wasm32-wasip2
-          components: clippy
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo +beta clippy --target wasm32-wasip2 --
   pre-commit:
     runs-on: ubuntu-26.04
@@ -62,15 +66,36 @@ jobs:
         env:
           NPM_CONFIG_MIN_RELEASE_AGE: "3" # days
           UV_EXCLUDE_NEWER: 3 days
+  rerun:
+    # Reruns the failed jobs up to three times, which gets past flaky tests and
+    # runners that never picked a job up. A job no runner picked up is
+    # `abandoned`: failure() doesn't count it and only a direct `needs` shows
+    # it, so every job is listed there. The Rerun workflow waits for this run to
+    # finish. A fork's pull request is left out: its token is read-only.
+    if: >-
+      ${{ (failure() || contains(needs.*.result, 'abandoned')) && github.run_attempt < 4
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs:
+      - build
+      - check
+      - clippy
+      - pre-commit
+      - rustfmt
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write # to start the Rerun workflow
+    steps:
+      - run: gh workflow run rerun.yml --field "run-id=$GITHUB_RUN_ID"
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
   rustfmt:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
-        with:
-          toolchain: nightly
-          components: rustfmt
-          cache: false
+      # A nightly can ship without rustfmt; then take the newest one that has it.
+      - run: rustup toolchain install nightly --profile minimal --component rustfmt --allow-downgrade --no-self-update
       - run: cargo +nightly fmt --check
