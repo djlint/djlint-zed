@@ -7,6 +7,9 @@ CI runs the linters and the build. To catch failures before you push, run:
 uvx prek run --all-files
 cargo +nightly fmt --check
 cargo +beta clippy --target wasm32-wasip2 --
+
+CodeRabbit reviews the pull request a few minutes after you open it. Fix or
+answer each of its findings: AGENTS.md says how.
 -->
 
 ## Summary
